@@ -1,13 +1,23 @@
 @namespace RazorConsole.Components
+@using RazorConsole.Core.Focus
+@inject FocusManager FocusManager
+@implements IDisposable
 
 @if (IsOpened)
 {
-    <modal @attributes="AdditionalAttributes">
-        @ChildContent
-    </modal>
+    @if (_hasScope)
+    {
+        <modal data-focus-scope-key="@FocusScopeKey" @attributes="AdditionalAttributes">
+            @ChildContent
+        </modal>
+    }
+    else
+    {
+        <modal @attributes="AdditionalAttributes">
+            @ChildContent
+        </modal>
+    }
 }
-
-
 
 @code {
     [Parameter]
@@ -20,12 +30,56 @@
     [Parameter(CaptureUnmatchedValues = true)]
     public IReadOnlyDictionary<string, object?>? AdditionalAttributes { get; set; }
 
-
     /// <summary>
-    /// Parameter that determines visibility of modal window
+    /// Parameter that determines visibility of modal window.
     /// </summary>
     [Parameter]
     [EditorRequired]
     public required bool IsOpened { get; set; }
 
+    /// <summary>
+    /// Optional focus scope key. When provided, the modal registers a focus scope and
+    /// activates/deactivates it as the modal opens/closes. When not provided, the modal
+    /// has no effect on focus scopes.
+    /// </summary>
+    [Parameter]
+    public string? FocusScopeKey { get; set; }
+
+    private bool _hasScope;
+    private bool _wasOpened;
+
+    protected override void OnInitialized()
+    {
+        _hasScope = !string.IsNullOrWhiteSpace(FocusScopeKey);
+        if (_hasScope)
+        {
+            FocusManager.RegisterFocusScope(FocusScopeKey!);
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (!_hasScope)
+        {
+            return;
+        }
+
+        if (IsOpened && !_wasOpened)
+        {
+            FocusManager.ActivateFocusScopeAfterRender(FocusScopeKey!);
+        }
+        else if (!IsOpened && _wasOpened)
+        {
+            _ = FocusManager.DeactivateFocusScope();
+        }
+        _wasOpened = IsOpened;
+    }
+
+    public void Dispose()
+    {
+        if (_hasScope)
+        {
+            FocusManager.RemoveFocusScope(FocusScopeKey!);
+        }
+    }
 }

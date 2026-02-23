@@ -31,6 +31,13 @@ public sealed class ConsoleAppOptions
     /// </summary>
     public Func<ConsoleLiveDisplayContext, ConsoleViewResult, CancellationToken, Task>? AfterRenderAsync { get; set; } = DefaultAfterRenderAsync;
 
+    /// <summary>
+    /// Gets or sets whether focus scope partitioning is enabled.
+    /// When false (default), all focusable elements share a single global list
+    /// and the scope API methods throw InvalidOperationException.
+    /// </summary>
+    public bool EnableFocusScopes { get; set; } = false;
+
     internal static Task DefaultAfterRenderAsync(ConsoleLiveDisplayContext context, ConsoleViewResult view, CancellationToken cancellationToken)
     {
         return Task.CompletedTask;

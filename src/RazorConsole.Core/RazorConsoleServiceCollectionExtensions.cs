@@ -47,7 +47,10 @@ public static class RazorConsoleServiceCollectionExtensions
         services.TryAddSingleton<RendererKeyboardEventDispatcher>();
         services.TryAddSingleton<IKeyboardEventDispatcher>(sp => sp.GetRequiredService<RendererKeyboardEventDispatcher>());
         services.TryAddSingleton<IFocusEventDispatcher>(sp => sp.GetRequiredService<RendererKeyboardEventDispatcher>());
-        services.TryAddSingleton<FocusManager>(sp => new FocusManager(sp.GetService<IFocusEventDispatcher>()));
+        services.TryAddSingleton<FocusManager>(sp =>
+            new FocusManager(
+                sp.GetService<IFocusEventDispatcher>(),
+                sp.GetRequiredService<IOptions<ConsoleAppOptions>>().Value.EnableFocusScopes));
         services.TryAddSingleton<KeyboardEventManager>();
         services.TryAddSingleton<ISyntaxLanguageRegistry, ColorCodeLanguageRegistry>();
         services.TryAddSingleton<ISyntaxThemeRegistry, SyntaxThemeRegistry>();

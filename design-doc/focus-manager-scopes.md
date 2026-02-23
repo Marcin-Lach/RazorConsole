@@ -539,3 +539,134 @@ Returns `false` — the element is not reachable while a scope is active. To rea
 ### Nested scopes
 A `data-focus-scope-key` inside another `data-focus-scope-key` creates a separate scope. The inner scope's elements belong only to the inner scope, not the outer one. Activating the inner scope pushes it onto the stack above the outer scope.
 
+## Implementation Analysis
+
+> Analysis performed against branch `tasey/feat/focus-after-render/focus-scopes`.
+> All 33 scope tests pass on net8.0 (xUnit v3): total: 33 | failed: 0 | succeeded: 33 | duration: 298ms.
+
+### Fully Implemented
+
+#### Public API — All 7 methods + 1 property
+
+| Design Spec | Status |
+|---|---|
+| `ActiveFocusScopeKey` property | ✅ |
+| `RegisterFocusScope(string)` | ✅ |
+| `RemoveFocusScope(string)` | ✅ |
+| `ActivateFocusScope(string, CancellationToken)` | ✅ |
+| `ActivateFocusScopeAfterRender(string)` | ✅ |
+| `DeactivateFocusScope(CancellationToken)` | ✅ |
+| `ActivateNextFocusScope(CancellationToken)` | ✅ |
+| `ActivatePreviousFocusScope(CancellationToken)` | ✅ |
+
+#### Internal State — All fields present
+
+| Design Spec | Location |
+|---|---|
+| `_focusScopeTargets : Dictionary<string, List<FocusTarget>>` | FocusManager.cs line 32 |
+| `_registeredScopes : List<string>` | FocusManager.cs line 33 |
+| `_activationStack : Stack<ScopeActivation>` | FocusManager.cs line 35 |
+| `ScopeActivation(string? ScopeKey, int FocusIndex)` record | FocusManager.cs line 1140 |
+
+#### Internal Changes — All methods modified as specified
+
+- `CollectRecursive` → `CollectRecursiveWithScopes` with `currentScope` parameter
+- `CollectTargets` → `CollectTargetsWithScopes` returns root + scope dictionary
+- `TryMoveFocus` resolves active target list from scope stack
+- `UpdateFocusTargets_NoLock` rebuilds scope targets, handles empty-scope auto-pop
+- `OnNext` handles `_pendingActivateScope`
+- `ResetState_NoLock` clears all scope state
+
+#### Feature Flag / DI Wiring
+
+- `ConsoleAppOptions.EnableFocusScopes` defaults to `false`
+- `AddRazorConsoleServices()` resolves `IOptions<ConsoleAppOptions>` and passes `EnableFocusScopes` to `FocusManager` constructor
+- `ThrowIfScopesDisabled()` guard on all scope methods
+
+#### Test Coverage — All 10 design categories covered (28 spec + 5 extras)
+
+| # | Category | Required | Implemented |
+|---|---|---|---|
+| 1 | Baseline (no scopes registered) | 1 | 1 |
+| 2 | Registration/Removal | 3 | 3 |
+| 3 | Activation/Deactivation | 5 | 5 |
+| 4 | Tab Navigation | 4 | 4 |
+| 5 | Activation Stack | 3 | 3 |
+| 6 | Focus Constraint | 2 | 2 |
+| 7 | Dynamic VDOM Updates | 3 | 3 |
+| 8 | Scope Navigation | 2 | 2 |
+| 9 | Feature Flag Guard | 2 | 2 |
+| 10 | Edge Cases | 3 | 3 |
+| **Total** | | **28** | **33** |
+
+Extra tests beyond the spec: `RegisterFocusScope_DuplicateKey_IncrementsRefCount`, `RemoveFocusScope_WithHighRefCount_RequiresMatchingRemoves`, `ForceRemoveFocusScope_RemovesRegardlessOfRefCount`, `RemoveFocusScope_UnknownKey_DoesNotThrow`, `ForceRemoveFocusScope_UnknownKey_DoesNotThrow`.
+
+### Deviations From Design
+
+#### 1. `ModalWindow` — Optional vs. Always-On scope
+
+The design specifies that every `ModalWindow` auto-registers a scope (using a GUID when no key is provided). The implementation only registers a scope when the consumer explicitly provides a `FocusScopeKey` parameter. This means existing consumers that do not pass `FocusScopeKey` will **not** get focus trapping — they behave exactly as before.
+
+The design states *"Consumer code (Menu.razor) requires no changes"*, implying auto-registration. The implementation requires consumers to opt in.
+
+**Severity**: Medium — intentional backward-compatibility choice, but conflicts with the design's stated consumer experience.
+
+#### 2. `ModalWindow` renders conditionally different markup
+
+The design always renders `<modal data-focus-scope-key="...">` when `IsOpened`. The implementation renders two different element trees: one with the attribute (when `_hasScope` is true) and one without. This avoids placing an unused attribute in the VDOM.
+
+**Severity**: Low — cleaner output, no functional impact.
+
+#### 3. `ForceRemoveFocusScope` — Extra method not in design API table
+
+The Public API table lists 7 methods. `ForceRemoveFocusScope(string scopeKey)` is not listed but is implemented and tested. It removes a scope regardless of reference count.
+
+**Severity**: Low — additive enhancement.
+
+#### 4. `_scopeRefCounts` — Extra internal state not in design
+
+The design's Internal State section lists three fields. The implementation adds `_scopeRefCounts : Dictionary<string, int>` for reference counting duplicate registrations. This supports the scenario where multiple components register the same scope key.
+
+**Severity**: Low — additive improvement.
+
+### Gaps / Potential Issues
+
+#### 1. No example application demonstrating the feature
+
+No example or sample application in the codebase enables `EnableFocusScopes = true` and demonstrates `ModalWindow` with `FocusScopeKey`. This makes it harder for consumers to understand how to adopt the feature.
+
+**Severity**: Medium.
+
+#### 2. `FocusAfterRender(key)` scope constraint not explicitly tested
+
+The design states *"`FocusAfterRender(key)` — Searches within the active scope only."* The `OnNext` method correctly uses `activeTargets` (scope-aware via `GetActiveTargets_NoLock()`), but there is no dedicated test verifying that `FocusAfterRender` targeting an element outside the active scope is rejected.
+
+**Severity**: Medium — behavioral contract stated in the design but not directly verified by tests.
+
+#### 3. `DeactivateFocusScope` is fire-and-forget in `ModalWindow`
+
+Both the design and implementation use `_ = FocusManager.DeactivateFocusScope()`. Since `DeactivateFocusScope` is async and returns a `Task`, discarding it means any exception during focus restoration would be swallowed.
+
+**Severity**: Low — consistent with design, but a potential silent-failure concern.
+
+#### 4. `ActivateFocusScope` silently ignores unregistered scope keys
+
+`ActivateFocusScope` checks `_registeredScopes.Contains(scopeKey)` and returns early if unregistered. A consumer calling `ActivateFocusScope("nonexistent")` gets no feedback (no exception, no return value).
+
+**Severity**: Low — defensive coding, fine in practice.
+
+#### 5. `_pendingActivateScope` set outside lock
+
+`_pendingActivateScope` is written outside `lock (_sync)` in `ActivateFocusScopeAfterRender` but read inside the lock in `OnNext`. The current single-threaded render cycle prevents races, but this violates the locking discipline used elsewhere in the class.
+
+**Severity**: Low in practice, worth noting for correctness.
+
+### Summary
+
+| Category | Count | Details |
+|---|---|---|
+| ✅ Fully Implemented | 28/28 spec tests + all API + all internal changes | All pass |
+| 🔶 Intentional Deviations | 4 | ModalWindow opt-in scope, extra `ForceRemoveFocusScope`, ref-counting, conditional markup |
+| 🔴 Gaps | 5 | No example app, `FocusAfterRender` untested for scope constraint, fire-and-forget deactivation, silent activation of unregistered scope, locking of `_pendingActivateScope` |
+
+The core `FocusManager` scopes feature is **fully implemented and well-tested**. The main deviation is in `ModalWindow` which takes an opt-in approach (require `FocusScopeKey` parameter) rather than the design's auto-registration via GUID. The gaps are minor — the most actionable ones are adding a test for `FocusAfterRender` scope constraint and creating an example app.
